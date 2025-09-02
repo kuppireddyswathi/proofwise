@@ -10,7 +10,7 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.2/gsap.min.js"></script>
   <a href="/qr" target="_blank" class="tile">
     <i class="icon-phone"></i>
-    <h2>Connect with Mobile</h2>
+   
 </a>
 
   <style>
@@ -241,6 +241,10 @@
             <div class="muted" style="font-size:13px;margin-top:6px">Upload a document once — other tiles use it by default.</div>
           </div>
         </div>
+<div style="margin-top:20px; text-align:center;">
+  <h3>📱 Upload from Mobile</h3>
+  <img id="mobileQR" src="/mobile_qr" alt="Scan to upload from mobile" style="max-width:200px; border:1px solid #ccc; padding:10px; border-radius:10px;">
+</div>
 
         <div style="margin-top:12px" class="file-row">
           <div id="selectedFile" class="chip">No file chosen</div>
@@ -252,11 +256,14 @@
           <button class="btn" id="uploadBtnSide">Upload & Extract</button>
         </div>
 
-        <div style="margin-top:12px">
-          <div style="font-weight:700">Extracted Text</div>
-          <div id="sideExtract" class="upload-text result" style="min-height:220px; overflow:auto">—</div>
-        </div>
-      </div>
+       <div style="margin-top:12px">
+  <div style="font-weight:700">Extracted Text</div>
+  <div id="sideExtract" class="upload-text result"
+       style="max-height:300px; min-height:220px; overflow-y:auto; border:1px solid #ccc; border-radius:6px; padding:8px; background:#fafafa; white-space:pre-wrap;">
+    —
+  </div>
+</div>
+
 
       <div class="panel">
         <div style="font-weight:700">Quick Tips</div>
@@ -355,33 +362,48 @@
      * Upload side logic (persistent, no animation)
      ************************************************************************/
     const filePicker = document.getElementById('filePicker');
-    filePicker.addEventListener('change', ()=> {
-      const f = filePicker.files[0];
-      selectedFileLabel.textContent = f ? f.name : 'No file chosen';
-    });
+filePicker.addEventListener('change', ()=> {
+  const f = filePicker.files[0];
+  selectedFileLabel.textContent = f ? f.name : 'No file chosen';
+});
 
-    const uploadBtnSide = document.getElementById('uploadBtnSide');
-    uploadBtnSide.addEventListener('click', async ()=> {
-      const f = filePicker.files[0];
-      if(!f) return alert('Choose a file first');
-      sideExtract.textContent = '⏳ Uploading & extracting...';
-      const fd = new FormData();
-      fd.append('file', f);
+const uploadBtnSide = document.getElementById('uploadBtnSide');
+uploadBtnSide.addEventListener('click', async ()=> {
+  const f = filePicker.files[0];
+  if(!f) return alert('Choose a file first');
+  sideExtract.textContent = '⏳ Uploading & extracting...';
+  const fd = new FormData();
+  fd.append('file', f);
 
-      try {
-        const res = await fetch('/upload', { method: 'POST', body: fd });
-        const json = await res.json();
-        if(res.ok && json.extracted_text){
-          window.lastCleanText = json.extracted_text;
-          sideExtract.textContent = json.extracted_text;
-        } else {
-          sideExtract.textContent = json.error || 'Extraction failed';
-        }
-      } catch(e){
-        console.error(e);
-        sideExtract.textContent = '❌ Upload failed — is backend running?';
-      }
-    });
+  try {
+    const res = await fetch('/upload', { method: 'POST', body: fd });
+    const json = await res.json();
+    if(res.ok && json.extracted_text){
+      window.lastCleanText = json.extracted_text;
+      sideExtract.textContent = json.extracted_text;
+    } else {
+      sideExtract.textContent = json.error || 'Extraction failed';
+    }
+  } catch(e){
+    console.error(e);
+    sideExtract.textContent = '❌ Upload failed — is backend running?';
+  }
+});
+
+// ✅ Poll for latest uploads from mobile every 5s
+setInterval(async () => {
+  try {
+    const res = await fetch('/latest_upload');
+    const json = await res.json();
+    if (json.text && json.text.trim() !== "" && json.text !== window.lastCleanText) {
+      window.lastCleanText = json.text;
+      sideExtract.textContent = json.text;
+    }
+  } catch (e) {
+    console.error("Polling failed", e);
+  }
+}, 5000);
+
 
     /************************************************************************
      * Open feature (called by tile button or tile click)
@@ -457,7 +479,7 @@
         document.getElementById('pasteSideCite').addEventListener('click', ()=> { document.getElementById('citeText').value = window.lastCleanText || ''; });
       }
 
-     ... else if (feature === 'paraphrase') {
+     else if (feature === 'paraphrase') {
   takeoverBody.innerHTML = `
     <div>
       <div style="display:flex;justify-content:space-between;align-items:center;gap:10px">

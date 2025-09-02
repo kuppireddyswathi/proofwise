@@ -1,7 +1,4 @@
 from flask import Flask, request, jsonify, send_file
-
-from paraphraser import paraphrase_text
-
 from flask_cors import CORS
 import os
 import re
@@ -10,21 +7,21 @@ import nltk
 import qrcode
 from io import BytesIO
 import base64
-from flask_cors import CORS
 from transformers import pipeline
 import uuid
+from plagiarism_checker import check_document
 
-# Safe NLTK download
-for resource in ["punkt", "stopwords", "punkt_tab"]:
+# ------------------- NLTK Safe Download -------------------
+for resource in ["punkt", "stopwords"]:
     try:
         nltk.data.find(f"tokenizers/{resource}" if "punkt" in resource else f"corpora/{resource}")
     except LookupError:
         nltk.download(resource, quiet=True)
 
+# ------------------- Local Imports -------------------
 from utils import extract_text
-from plagiarism_checker import check_duplicates_in_single_file
+# from plagiarism_checker import check_duplicates_in_single_file
 from citation_checker import check_citations
-from paraphraser import paraphrase_paragraphs
 from exporter import PDFExporter
 
 # ------------------- App Setup -------------------
@@ -39,16 +36,23 @@ os.makedirs(MOBILE_UPLOAD_FOLDER, exist_ok=True)
 app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
 ALLOWED_EXTENSIONS = {'pdf', 'docx', 'txt'}
 
-RENDER_URL = "https://plagpro-zaha.onrender.com"
 mobile_sessions = {}  # { session_id: filename }
-
 
 # ------------------- Helpers -------------------
 def allowed_file(filename):
     return '.' in filename and filename.rsplit('.', 1)[1].lower() in ALLOWED_EXTENSIONS
+# import socket
+# def get_local_ip():
+#     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+#     try:
+#         s.connect(("8.8.8.8", 80))
+#         ip = s.getsockname()[0]
+#     except Exception:
+#         ip = "127.0.0.1"
+#     finally:
+#         s.close()
+#     return ip
 
-def get_app_base_url():
-    return RENDER_URL
 
 def highlight_lines(text, lines):
     for line in sorted(lines, key=len, reverse=True):
@@ -56,11 +60,12 @@ def highlight_lines(text, lines):
         text = re.sub(pattern, f"<mark>{line.strip()}</mark>", text, flags=re.IGNORECASE)
     return text
 
-
 # ------------------- Main Routes -------------------
 @app.route("/")
 def home():
     return app.send_static_file("index.html")
+# global variable define cheyyali top lo
+last_uploaded_text = {"text": ""}
 
 @app.route('/upload', methods=['POST'])
 def upload_file():
@@ -75,10 +80,19 @@ def upload_file():
         filename = file.filename
         filepath = os.path.join(app.config['UPLOAD_FOLDER'], filename)
         file.save(filepath)
+        
         extracted_text = extract_text(filepath)
+
+        # ✅ Store last uploaded text for polling from laptop UI
+        last_uploaded_text["text"] = extracted_text
+
         return jsonify({'filename': filename, 'extracted_text': extracted_text})
 
     return jsonify({'error': 'Invalid file format'}), 400
+
+@app.route("/latest_upload")
+def latest_upload():
+    return jsonify(last_uploaded_text)
 
 @app.route('/check_plagiarism', methods=['POST'])
 def check_self_plagiarism():
@@ -88,13 +102,18 @@ def check_self_plagiarism():
         return jsonify({'error': 'No text provided'}), 400
 
     try:
-        result = check_duplicates_in_single_file(text)
-        highlighted_text = highlight_lines(text, result.get("matched_lines", []))
+        # SBERT plagiarism checker
+        result = check_document(text)
+
+        highlighted_text = highlight_lines(text, [m["text_i"] for m in result.get("matches", [])])
+
         return jsonify({
             'highlighted_text': highlighted_text,
             'report_text': result.get("report_text", ""),
             'originality_score': result.get("originality_score", 100),
-            'clean_text': text
+            'statistics': result.get("statistics", {}),
+            'matches': result.get("matches", []),
+            'clean_text': result.get("clean_text", text)
         })
     except Exception:
         return jsonify({'error': traceback.format_exc()}), 500
@@ -109,22 +128,19 @@ def check_citation():
         return jsonify({'citation_analysis': check_citations(text)})
     except Exception:
         return jsonify({'error': traceback.format_exc()}), 500
-# HuggingFace paraphrasing model
+
+# ------------------- Paraphrasing -------------------
 paraphraser = pipeline("text2text-generation", model="Vamsi/T5_Paraphrase_Paws")
 
-# Mode + Style based prompts
-mode_prompts = {
-    "safe": "Rephrase this text safely without changing meaning:",
-    "strong": "Rephrase this text strongly with major wording changes but same meaning:",
-    "creative": "Paraphrase creatively with more expressive wording:"
-}
-
-style_prompts = {
-    "formal": "Make the tone formal.",
-    "casual": "Make the tone casual and friendly.",
-    "academic": "Make it suitable for academic writing.",
-    "technical": "Make it suitable for technical documentation."
-}
+def paraphrase_paragraphs(text, num_variations=2):
+    results = []
+    paragraphs = text.split("\n")
+    for para in paragraphs:
+        if not para.strip():
+            continue
+        outputs = paraphraser(para, num_return_sequences=num_variations, max_length=256)
+        results.append([o['generated_text'] for o in outputs])
+    return results
 
 @app.route("/paraphrase", methods=["POST"])
 def paraphrase_text():
@@ -147,6 +163,8 @@ def paraphrase_text():
 
     except Exception as e:
         return jsonify({"error": str(e)}), 500
+
+# ------------------- PDF Export -------------------
 @app.route('/export_pdf', methods=['POST'])
 def export_pdf():
     data = request.get_json()
@@ -174,113 +192,53 @@ def download_pdf():
 def health():
     return jsonify({'status': 'OK'})
 
+import qrcode
+import socket
+from flask import Response
 
-# ------------------- QR Routes -------------------
-@app.route('/generate_qr')
-def generate_qr():
-    url = get_app_base_url()
-    qr_img = qrcode.make(url)
-    buffer = BytesIO()
-    qr_img.save(buffer, format="PNG")
-    img_str = base64.b64encode(buffer.getvalue()).decode()
-    return jsonify({"qr": img_str, "url": url})
-
-@app.route('/qr')
-def qr_page():
-    url = get_app_base_url()
-    qr_img = qrcode.make(url)
-    buffer = BytesIO()
-    qr_img.save(buffer, format="PNG")
-    img_str = base64.b64encode(buffer.getvalue()).decode()
-    return f"""
-    <!DOCTYPE html>
-    <html>
-    <head>
-        <title>Connect with Mobile</title>
-        <style>
-            body {{
-                background: linear-gradient(135deg, #ffffff, #ffcccc);
-                font-family: Arial, sans-serif;
-                text-align: center;
-                padding: 50px;
-            }}
-            img {{
-                width: 300px;
-                margin-top: 20px;
-                border-radius: 20px;
-                box-shadow: 0 4px 20px rgba(0,0,0,0.2);
-            }}
-        </style>
-    </head>
-    <body>
-        <h1>📱 Scan to Connect</h1>
-        <p>Scan this QR code to open ProofWise AI</p>
-        <img src="data:image/png;base64,{img_str}" />
-        <p>Or visit: <b>{url}</b></p>
-    </body>
-    </html>
-    """
+# helper to get local IP
+def get_local_ip():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("8.8.8.8", 80))
+        ip = s.getsockname()[0]
+    except Exception:
+        ip = "127.0.0.1"
+    finally:
+        s.close()
+    return ip
 
 
-# ------------------- Mobile Upload Routes -------------------
-@app.route("/get_mobile_qr", methods=["GET"])
-def get_mobile_qr():
-    session_id = str(uuid.uuid4())
-    mobile_url = f"{get_app_base_url()}/mobile-upload/{session_id}"
-    qr_img = qrcode.make(mobile_url)
-    buf = BytesIO()
-    qr_img.save(buf, format="PNG")
-    img_b64 = base64.b64encode(buf.getvalue()).decode()
-    mobile_sessions[session_id] = None
-    return jsonify({"session_id": session_id, "qr_code": img_b64})
-@app.route("/mobile-upload/<session_id>", methods=["GET", "POST"])
-def mobile_upload(session_id):
-    if request.method == "POST":
-        file = request.files.get("file")
-        if file:
-            filename = f"{session_id}_{file.filename}"
-            filepath = os.path.join(MOBILE_UPLOAD_FOLDER, filename)
-            file.save(filepath)
-
-            # Immediately extract text just like in /upload
-            extracted_text = extract_text(filepath)
-
-            # Store both filename and extracted text
-            mobile_sessions[session_id] = {
-                "filename": filename,
-                "extracted_text": extracted_text
-            }
-            return "✅ File uploaded & processed. You can close this tab."
-        return "❌ No file uploaded."
-
-    # Simple HTML form for mobile
+@app.route("/mobile_upload", methods=["GET"])
+def mobile_upload_ui():
     return """
-    <!DOCTYPE html>
     <html>
-    <body style="font-family: Arial; text-align: center; padding-top: 50px;">
-        <h2>Upload to Laptop</h2>
-        <form method="POST" enctype="multipart/form-data">
-            <input type="file" name="file" required>
-            <br><br>
-            <button type="submit">Upload</button>
-        </form>
+    <head><title>Mobile Upload</title></head>
+    <body style="font-family: Arial, sans-serif;">
+      <h2>📂 Upload File from Mobile</h2>
+      <form action="/upload" method="post" enctype="multipart/form-data">
+          <input type="file" name="file" />
+          <input type="submit" value="Upload" />
+      </form>
     </body>
     </html>
     """
 
-@app.route("/check_mobile_file/<session_id>", methods=["GET"])
-def check_mobile_file(session_id):
-    session_data = mobile_sessions.get(session_id)
-    if session_data:
-        return jsonify({
-            "ready": True,
-            "filename": session_data["filename"],
-            "extracted_text": session_data["extracted_text"]
-        })
-    return jsonify({"ready": False})
+
+@app.route("/mobile_qr")
+def mobile_qr():
+    ip = get_local_ip()
+    url = f"http://{ip}:5000/mobile_upload"
+    qr = qrcode.make(url)
+
+    buf = BytesIO()
+    qr.save(buf, format="PNG")
+    buf.seek(0)
+
+    return Response(buf, mimetype="image/png")
 
 
 # ------------------- Run App -------------------
 if __name__ == "__main__":
-    port = int(os.environ.get("PORT", 10000))
-    app.run(host="0.0.0.0", port=port)
+    app.run(host="0.0.0.0", port=5000, debug=True)
+
